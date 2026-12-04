@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChessLens - free game review</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="/pieces/wN.svg">
+</head>
+<body>
+  <header class="top">
+    <a href="#/" class="brand"><img src="/pieces/wN.svg" alt=""> ChessLens</a>
+    <form id="search" class="search">
+      <input id="q" autocomplete="off" placeholder="Paste a chess.com game link, or type your username">
+      <button type="submit">Go</button>
+    </form>
+    <span id="engine" class="engine"></span>
+  </header>
+  <main id="view"></main>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
