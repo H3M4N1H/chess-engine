@@ -1,0 +1,10 @@
+# only web/ (static site) and api/ (the one function) are deployed
+chesslens/
+static/
+scripts/
+bin/
+data/
+.venv/
+pyproject.toml
+uv.lock
+run.sh

@@ -15,6 +15,9 @@ const CLASS_INFO = {
   blunder: { sym: "??", text: "is a blunder" },
   forced: { sym: "□", text: "is forced (only legal move)" },
 };
+// classes where showing "best was ..." would contradict the label (brilliant/great can be a
+// hair below the engine's top choice at low depth)
+const NO_ALTERNATIVE = ["forced", "brilliant", "great"];
 const CLASS_ORDER = ["brilliant", "great", "best", "excellent", "good", "inaccuracy", "mistake", "blunder", "forced"];
 const icon = (cls) => `<span class="icon c-${cls}" title="${cls}">${CLASS_INFO[cls].sym}</span>`;
 
@@ -339,7 +342,7 @@ async function gameView(id, params) {
     const m = a.moves[mvIdx];
     const prev = a.positions[mvIdx];
     let more = "";
-    if (m.uci !== prev.best && m.class !== "forced" && prev.best_san) {
+    if (m.uci !== prev.best && !NO_ALTERNATIVE.includes(m.class) && prev.best_san) {
       more += `<div class="pv">Best was <b class="t-best">${esc(prev.best_san)}</b>${m.win_loss ? ` · lost ${m.win_loss}% win chance` : ""}<br>${esc(prev.pv.join(" "))}</div>`;
     }
     if (pos.pv && pos.pv.length) more += `<div class="pv">Now: ${esc(pos.pv.join(" "))}</div>`;
@@ -407,7 +410,7 @@ async function gameView(id, params) {
       const m = a.moves[st.ply - 1];
       badge = { square: m.uci.slice(2, 4), cls: m.class };
       const prevBest = a.positions[st.ply - 1].best;
-      if (m.uci !== prevBest && m.class !== "forced" && prevBest) arrows.push({ uci: prevBest, color: "green" });
+      if (m.uci !== prevBest && !NO_ALTERNATIVE.includes(m.class) && prevBest) arrows.push({ uci: prevBest, color: "green" });
     }
     renderBoard(board, { fen, flipped: st.flipped, lastMove: last, badge, arrows });
 

@@ -1,0 +1,10 @@
+{
+  "name": "chesslens",
+  "private": true,
+  "type": "module",
+  "description": "Free Stockfish game review for chess.com games, running in the browser",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "dev": "node scripts/dev.mjs"
+  }
+}
