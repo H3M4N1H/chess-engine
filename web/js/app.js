@@ -1,4 +1,4 @@
-import { api, busy, DEFAULT_DEPTH } from "./backend.js";
+import { api, busy, DEFAULT_DEPTH, warmup } from "./backend.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $("#view");
@@ -42,16 +42,39 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.add("hidden"), 5000);
 }
 
+// thin animated bar at the top of the page while anything is loading
+let loadingCount = 0;
+const loading = {
+  start() { loadingCount++; $("#topbar").classList.add("on"); },
+  stop() { loadingCount = Math.max(0, loadingCount - 1); if (!loadingCount) $("#topbar").classList.remove("on"); },
+};
+
+function setButtonsBusy(text) {
+  for (const b of document.querySelectorAll("#search button, #homeForm button")) {
+    if (text) { b.dataset.label ??= b.textContent; b.disabled = true; b.innerHTML = `<span class="spinner on-accent"></span> ${text}`; }
+    else if (b.dataset.label !== undefined) { b.disabled = false; b.textContent = b.dataset.label; delete b.dataset.label; }
+  }
+}
+
+// start downloading/compiling Stockfish as soon as the user shows intent
+let warmed = false;
+const warm = () => { if (!warmed) { warmed = true; warmup(); } };
+document.addEventListener("focusin", (e) => { if (e.target.matches("#q, #hq")) warm(); });
+
 const looksLikeGame = (s) => /chess\.com\/.*\d{5,}/i.test(s) || /^\d{6,}$/.test(s.trim());
 
 async function handleQuery(q) {
   q = q.trim();
   if (!q) return;
   if (looksLikeGame(q)) {
+    warm();
+    setButtonsBusy("Fetching game…");
+    loading.start();
     try {
       const { id } = await api("/api/import", { method: "POST", body: { url: q } });
       location.hash = `#/game/${id}?auto=1`;
     } catch (e) { toast(e.message); }
+    finally { setButtonsBusy(null); loading.stop(); }
   } else {
     const u = q.replace(/^.*chess\.com\/member\//i, "").replace(/[/?#].*$/, "");
     if (!/^[\w-]{3,25}$/.test(u)) return toast("That's neither a game link nor a valid username");
@@ -59,7 +82,11 @@ async function handleQuery(q) {
   }
 }
 
-$("#search").addEventListener("submit", (e) => { e.preventDefault(); handleQuery($("#q").value); $("#q").value = ""; });
+$("#search").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = $("#q").value;
+  handleQuery(q).then(() => { $("#q").value = ""; });
+});
 
 // ---------------------------------------------------------------- router
 
@@ -198,10 +225,25 @@ function renderBoard(el, { fen, flipped, lastMove, badge, arrows }) {
 // ---------------------------------------------------------------- game review
 
 async function gameView(id, params) {
-  view.innerHTML = `<div class="muted"><span class="spinner"></span> Loading game…</div>`;
+  warm();
+  view.innerHTML = `
+    <div class="review" aria-busy="true">
+      <div class="board-col">
+        <div class="skel" style="height:22px;width:40%"></div>
+        <div class="board-wrap"><div class="evalbar skel"></div><div class="board skel"></div></div>
+        <div class="skel" style="height:22px;width:40%"></div>
+      </div>
+      <div class="side">
+        <div class="card"><div class="skel" style="height:90px"></div><div class="skel" style="height:150px;margin-top:12px"></div></div>
+        <div class="card"><div class="skel" style="height:46px"></div></div>
+        <div class="card"><div class="skel" style="height:110px"></div></div>
+      </div>
+    </div>`;
+  loading.start();
   let data;
   try { data = await api(`/api/games/${encodeURIComponent(id)}`); }
   catch (e) { view.innerHTML = `<div class="card">Couldn't load game: ${esc(e.message)}</div>`; return; }
+  finally { loading.stop(); }
 
   const g = data.game;
   const h = g.headers;
@@ -294,21 +336,37 @@ async function gameView(id, params) {
   async function startAnalysis(depth, force = false) {
     store.depth = depth;
     const s = $("#summary");
-    s.innerHTML = `<h3>Analysing with Stockfish (depth ${depth})</h3><div class="progress"><div style="width:0"></div></div><div class="muted" id="ptxt">Queued…</div>`;
+    s.innerHTML = `<h3>Analysing with Stockfish (depth ${depth})</h3>
+      <div class="progress indeterminate"><div></div></div>
+      <div class="muted" id="ptxt"><span class="spinner"></span> Starting…</div>`;
+    loading.start();
+    st.analysing = true;
+    renderGraph();
     try {
       const job = await api("/api/analyze", { method: "POST", body: { game_ids: [id], depth, force } });
       stopPoll = await pollJob(job.id, async (j) => {
-        const pct = j.status === "done" ? 100 : Math.round((j.current === id ? j.current_progress : 0) * 100);
-        const bar = $(".progress > div", s); if (bar) bar.style.width = pct + "%";
-        const t = $("#ptxt"); if (t) t.textContent = j.status === "queued" || j.current !== id ? "Waiting for other analyses to finish…" : `${pct}%`;
+        const mine = j.current === id;
+        const pct = j.status === "done" ? 100 : Math.round((mine ? j.current_progress : 0) * 100);
+        const prog = $(".progress", s), bar = $(".progress > div", s), t = $("#ptxt");
+        let text;
+        if (j.status === "done") text = "Done";
+        else if (!mine) text = "Waiting for other analyses to finish…";
+        else if (j.phase === "engines" && j.engines) text = `Loading Stockfish… ${j.engines.loaded}/${j.engines.size} engines ready`;
+        else text = pct ? `Analysing positions… ${pct}%` : "Analysing positions…";
+        const determinate = mine && j.phase === "analysing" && pct > 0;
+        if (prog) prog.classList.toggle("indeterminate", !determinate && j.status !== "done");
+        if (bar) bar.style.width = determinate || j.status === "done" ? pct + "%" : "";
+        if (t) t.innerHTML = j.status === "done" ? text : `<span class="spinner"></span> ${esc(text)}`;
         if (j.status === "done") {
+          loading.stop();
+          st.analysing = false;
           if (j.failed) { toast("Analysis failed: " + j.errors.join("; ")); }
           const d = await api(`/api/games/${encodeURIComponent(id)}`);
           st.analysis = d.analysis;
           renderAll();
         }
       });
-    } catch (e) { toast(e.message); renderSummary(); }
+    } catch (e) { loading.stop(); st.analysing = false; toast(e.message); renderSummary(); renderGraph(); }
   }
 
   function renderExplain() {
@@ -343,7 +401,13 @@ async function gameView(id, params) {
     const a = st.analysis;
     const W = 1000, H = 100;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-    if (!a) { svg.innerHTML = `<rect width="${W}" height="${H}" fill="#2c2a25"/><text x="${W / 2}" y="55" fill="#777" font-size="14" text-anchor="middle">Not analysed yet</text>`; return; }
+    svg.classList.toggle("skel", !a && !!st.analysing);
+    if (!a) {
+      svg.innerHTML = st.analysing
+        ? `<text x="${W / 2}" y="55" fill="#8a857b" font-size="14" text-anchor="middle">Analysing…</text>`
+        : `<rect width="${W}" height="${H}" fill="#2c2a25"/><text x="${W / 2}" y="55" fill="#777" font-size="14" text-anchor="middle">Not analysed yet</text>`;
+      return;
+    }
     const xs = (i) => (n ? (i / n) * W : 0);
     const ys = (w) => H - (w / 100) * H;
     const pts = a.positions.map((p, i) => `${xs(i)},${ys(p.white_win)}`);
@@ -504,14 +568,22 @@ async function playerView(username) {
     <div id="statsBox"></div>
     <div class="card">
       <h3>Games <span id="gcount" class="muted" style="text-transform:none;letter-spacing:0"></span></h3>
-      <div id="glist"><span class="spinner"></span> <span class="muted">Fetching your games from chess.com…</span></div>
+      <div id="glist"><div class="progress indeterminate"><div></div></div><span class="spinner"></span> <span class="muted sync-msg">Fetching your games from chess.com…</span></div>
     </div>`;
 
   async function sync() {
     $("#sync").disabled = true;
     $("#sync").innerHTML = `<span class="spinner"></span> Syncing…`;
+    loading.start();
     try {
-      const r = await api(`/api/player/${encodeURIComponent(username)}/sync`, { method: "POST" });
+      const r = await api(`/api/player/${encodeURIComponent(username)}/sync`, {
+        method: "POST",
+        onProgress: ({ done, total, games }) => {
+          $("#sync").innerHTML = `<span class="spinner"></span> ${done}/${total} months`;
+          const gl = $("#glist .sync-msg");
+          if (gl) gl.textContent = `Fetching your games from chess.com… ${done}/${total} months · ${games} games`;
+        },
+      });
       $("#sync").textContent = `↻ Sync games`;
       if (!r.games) $("#glist").innerHTML = `<div class="muted">No standard or Chess960 games found for this user.</div>`;
     } catch (e) {
@@ -519,6 +591,7 @@ async function playerView(username) {
       $("#glist").innerHTML = `<div class="muted">${esc(e.message)}</div>`;
       $("#sync").textContent = `↻ Sync games`;
     }
+    loading.stop();
     $("#sync").disabled = false;
     await Promise.all([loadGames(), loadStats()]);
   }
@@ -613,10 +686,12 @@ async function playerView(username) {
     card.classList.remove("hidden");
     const pct = j.total ? ((j.done + (j.status === "running" ? j.current_progress : 0)) / j.total) * 100 : 100;
     const running = j.status === "running" || j.status === "queued";
+    const starting = running && (j.phase !== "analysing" || pct === 0);
+    const enginesTxt = j.phase === "engines" && j.engines ? `Loading Stockfish… ${j.engines.loaded}/${j.engines.size} engines ready · ` : "";
     card.innerHTML = `<h3>${running ? "Analysing" : j.status === "done" ? "Finished" : "Cancelled"}: ${esc(j.label)}</h3>
-      <div class="progress"><div style="width:${pct.toFixed(1)}%"></div></div>
+      <div class="progress${starting ? " indeterminate" : ""}"><div style="${starting ? "" : `width:${pct.toFixed(1)}%`}"></div></div>
       <div style="display:flex;justify-content:space-between;align-items:center" class="muted">
-        <span>${j.done} / ${j.total} games${j.failed ? ` · ${j.failed} failed` : ""}${j.status === "running" && j.total ? ` · ~${eta(j)} left` : ""}</span>
+        <span>${running ? '<span class="spinner"></span> ' : ""}${enginesTxt}${j.done} / ${j.total} games${j.failed ? ` · ${j.failed} failed` : ""}${j.status === "running" && j.total && !enginesTxt ? ` · ~${eta(j)} left` : ""}</span>
         ${running ? `<button id="cancel">Cancel</button>` : ""}
       </div>`;
     if (running) $("#cancel").onclick = () => api(`/api/jobs/${j.id}`, { method: "DELETE" });
@@ -653,6 +728,7 @@ async function playerView(username) {
         method: "POST", body: { depth, time_class: st.tc || null, limit: lim ? +lim : null },
       });
       if (!j.total) return toast("Everything in that range is already analysed.");
+      showJob({ ...j, status: "queued" });
       trackJob(j.id);
     } catch (e) { toast(e.message); }
   };

@@ -10,6 +10,12 @@ export const DEFAULT_DEPTH = 14;
 let pool = null;
 const getPool = () => (pool ||= new EnginePool());
 
+/** Start downloading/compiling the engines early (e.g. when the user focuses the search box). */
+export function warmup() { getPool(); }
+
+/** Engine loading state for progress UIs: null until the pool is created. */
+export const engineState = () => (pool ? { loaded: pool.loaded, size: pool.size } : null);
+
 // ------------------------------------------------------------------ job queue
 
 const jobs = new Map();
@@ -47,7 +53,11 @@ async function work() {
         if (force || (await needsAnalysis(gid, depth))) {
           const game = await db.getGame(gid);
           if (!game) throw new Error("game not imported");
-          const r = await analyseGame(game, getPool(), depth, (d, t) => { job.current_progress = d / t; });
+          const p = getPool();
+          job.phase = "engines";
+          await p.ready;
+          job.phase = "analysing";
+          const r = await analyseGame(game, p, depth, (d, t) => { job.current_progress = d / t; });
           await db.putReview(gid, r, {
             version: r.version, depth: r.depth, white_acc: r.accuracy.white, black_acc: r.accuracy.black, counts: r.counts,
           });
@@ -89,7 +99,7 @@ async function getGame(id) {
   return { game: { ...g, sans }, positions, analysis: await db.getReview(id) };
 }
 
-async function syncPlayer(username) {
+async function syncPlayer(username, onProgress) {
   const archives = await cc.listArchives(username);
   const d = new Date();
   const current = `${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
@@ -98,14 +108,18 @@ async function syncPlayer(username) {
     if (a.endsWith(current) || a === archives[archives.length - 1] || !(await db.archiveFetched(a))) todo.push(a);
   }
   // 3 at a time: polite to chess.com, and each user's browser fetches its own data
-  let i = 0;
+  let i = 0, fetched = 0, newGames = 0;
+  onProgress?.({ done: 0, total: todo.length, games: 0 });
   await Promise.all(Array.from({ length: 3 }, async () => {
     while (i < todo.length) {
       const url = todo[i++];
       try {
-        await db.putGames(await cc.fetchArchive(url));
+        const games = await cc.fetchArchive(url);
+        await db.putGames(games);
         await db.markArchive(url);
+        newGames += games.length;
       } catch (e) { console.warn("archive failed", url, e); }
+      onProgress?.({ done: ++fetched, total: todo.length, games: newGames });
     }
   }));
   return { months: archives.length, fetched_months: todo.length, games: (await db.playerGames(username)).length };
@@ -201,13 +215,13 @@ const ROUTES = [
   ["GET", /^\/api\/games\/([\w-]+)$/, (m) => getGame(m[1])],
   ["POST", /^\/api\/analyze$/, (m, q, b) => submit(b.game_ids, clampDepth(b.depth), !!b.force, `${b.game_ids.length} game(s)`, true)],
   ["GET", /^\/api\/jobs$/, () => [...jobs.values()].filter((j) => j.status === "queued" || j.status === "running").map((j) => ({ ...j }))],
-  ["GET", /^\/api\/jobs\/(\d+)$/, (m) => { const j = jobs.get(+m[1]); if (!j) throw httpError(404, "no such job"); return { ...j }; }],
+  ["GET", /^\/api\/jobs\/(\d+)$/, (m) => { const j = jobs.get(+m[1]); if (!j) throw httpError(404, "no such job"); return { ...j, engines: engineState() }; }],
   ["DELETE", /^\/api\/jobs\/(\d+)$/, (m) => {
     const j = jobs.get(+m[1]);
     if (j) { j.status = "cancelled"; queue = queue.filter((x) => x.jid !== j.id); }
     return { ok: true };
   }],
-  ["POST", /^\/api\/player\/([\w-]+)\/sync$/, (m) => syncPlayer(m[1])],
+  ["POST", /^\/api\/player\/([\w-]+)\/sync$/, (m, q, b, opts) => syncPlayer(m[1], opts.onProgress)],
   ["GET", /^\/api\/player\/([\w-]+)\/games$/, (m, q) => playerGames(m[1], q)],
   ["POST", /^\/api\/player\/([\w-]+)\/analyze-all$/, (m, q, b) => analyzeAll(m[1], { ...b, depth: clampDepth(b.depth) })],
   ["GET", /^\/api\/player\/([\w-]+)\/stats$/, (m, q) => playerStats(m[1], q)],
@@ -223,7 +237,7 @@ export async function api(path, opts = {}) {
     const match = m === method && re.exec(p);
     if (!match) continue;
     try {
-      return await fn(match, new URLSearchParams(qs || ""), opts.body || {});
+      return await fn(match, new URLSearchParams(qs || ""), opts.body || {}, opts);
     } catch (e) {
       if (e instanceof cc.ChessComError) throw e;
       throw e.status ? e : new Error(e.message || String(e));

@@ -72,6 +72,7 @@ export class EnginePool {
     const cores = navigator.hardwareConcurrency || 4;
     this.size = size || Math.max(1, Math.min(12, cores - 1));
     this.name = ENGINE_NAME;
+    this.loaded = 0; // engines that finished downloading/compiling, for the loading UI
     this.idle = [];
     this.waiters = [];
     this.ready = this._start();
@@ -79,7 +80,7 @@ export class EnginePool {
 
   async _start() {
     const engines = Array.from({ length: this.size }, () => new Engine());
-    await Promise.all(engines.map((e) => e.init()));
+    await Promise.all(engines.map((e) => e.init().then(() => { this.loaded++; })));
     this.idle.push(...engines);
   }
 
