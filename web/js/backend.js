@@ -60,7 +60,9 @@ async function work() {
           const r = await analyseGame(game, p, depth, (d, t) => { job.current_progress = d / t; });
           await db.putReview(gid, r, {
             version: r.version, depth: r.depth, white_acc: r.accuracy.white, black_acc: r.accuracy.black, counts: r.counts,
+            analysed_at: Date.now(),
           });
+          db.requestPersistence();
         }
       } catch (e) {
         console.error(e);
@@ -203,6 +205,64 @@ async function playerStats(username, q) {
   };
 }
 
+// ------------------------------------------------------------------ saved analyses + backups
+
+async function savedList(q) {
+  const analyses = (await db.allAnalyses()).sort((a, b) => (b.analysed_at || 0) - (a.analysed_at || 0));
+  const limit = Math.min(+q.get("limit") || 50, 500), offset = +q.get("offset") || 0;
+  const page = analyses.slice(offset, offset + limit);
+  const games = await Promise.all(page.map((a) => db.getGame(a.game_id)));
+  return {
+    total: analyses.length,
+    games: page.map((a, i) => {
+      const g = games[i];
+      if (!g) return null;
+      return {
+        id: g.id, url: g.url, white: g.white, black: g.black,
+        white_elo: +g.headers.WhiteElo || null, black_elo: +g.headers.BlackElo || null,
+        result: g.headers.Result, end_time: g.end_time, time_class: g.time_class, opening: g.opening,
+        plies: g.moves.length, white_acc: a.white_acc, black_acc: a.black_acc, counts: a.counts,
+        depth: a.depth, analysed_at: a.analysed_at || null,
+      };
+    }).filter(Boolean),
+  };
+}
+
+const BACKUP_FORMAT = "chesslens-backup";
+const GAME_ID_RE = /^(live|daily)-\d{5,15}$/;
+const UCI_RE = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
+
+async function exportBackup() {
+  return { format: BACKUP_FORMAT, version: 1, exported_at: new Date().toISOString(), ...(await db.exportAll()) };
+}
+
+/** Validate a backup file's shape before writing anything (files can come from anywhere). */
+function validateBackup(d) {
+  const bad = (why) => httpError(400, `Not a valid ChessLens backup: ${why}`);
+  if (!d || d.format !== BACKUP_FORMAT || d.version !== 1) throw bad("unknown format");
+  for (const k of ["games", "analyses", "reviews"]) if (!Array.isArray(d[k])) throw bad(`missing ${k}`);
+  const ids = new Set();
+  for (const g of d.games) {
+    if (!g || !GAME_ID_RE.test(g.id) || typeof g.headers !== "object" || !Array.isArray(g.moves) ||
+        !g.moves.every((m) => typeof m === "string" && UCI_RE.test(m)) || typeof g.start_fen !== "string") throw bad("bad game record");
+    ids.add(g.id);
+  }
+  for (const a of d.analyses) {
+    if (!a || !ids.has(a.game_id) || typeof a.counts !== "object") throw bad("bad analysis record");
+  }
+  for (const r of d.reviews) {
+    if (!r || !ids.has(r.game_id) || !Array.isArray(r.data?.moves) || !Array.isArray(r.data?.positions)) throw bad("bad review record");
+  }
+  return d;
+}
+
+async function importBackup(body) {
+  const d = validateBackup(body.data);
+  await db.importAll(d);
+  db.requestPersistence();
+  return { games: d.games.length, analyses: d.analyses.length };
+}
+
 // ------------------------------------------------------------------ router
 
 function httpError(status, message) { const e = new Error(message); e.status = status; return e; }
@@ -225,6 +285,10 @@ const ROUTES = [
   ["GET", /^\/api\/player\/([\w-]+)\/games$/, (m, q) => playerGames(m[1], q)],
   ["POST", /^\/api\/player\/([\w-]+)\/analyze-all$/, (m, q, b) => analyzeAll(m[1], { ...b, depth: clampDepth(b.depth) })],
   ["GET", /^\/api\/player\/([\w-]+)\/stats$/, (m, q) => playerStats(m[1], q)],
+  ["GET", /^\/api\/saved$/, (m, q) => savedList(q)],
+  ["DELETE", /^\/api\/saved\/([\w-]+)$/, async (m) => { await db.deleteGame(m[1]); return { ok: true }; }],
+  ["GET", /^\/api\/export$/, () => exportBackup()],
+  ["POST", /^\/api\/import-backup$/, (m, q, b) => importBackup(b)],
 ];
 
 const getPoolName = () => "Stockfish 19 lite (in your browser)";

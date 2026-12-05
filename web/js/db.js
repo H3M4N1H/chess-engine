@@ -66,3 +66,43 @@ export async function analysesFor(ids) {
   await Promise.all(ids.map(async (id) => { const a = await wrap(s.get(id)); if (a) out.set(id, a); }));
   return out;
 }
+
+// ------------------------------------------------------------------ saved analyses
+
+export async function allAnalyses() {
+  return wrap((await store("analyses")).getAll());
+}
+
+/** Remove a game and its analysis from this browser. */
+export async function deleteGame(id) {
+  const db = await open();
+  const tx = db.transaction(["games", "analyses", "reviews"], "readwrite");
+  for (const s of ["games", "analyses", "reviews"]) tx.objectStore(s).delete(id);
+  await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+}
+
+/** Everything analysed, for a backup file. Games without an analysis are skipped (they can be re-synced). */
+export async function exportAll() {
+  const db = await open();
+  const tx = db.transaction(["games", "analyses", "reviews"]);
+  const get = (s) => wrap(tx.objectStore(s).getAll());
+  const [games, analyses, reviews] = await Promise.all([get("games"), get("analyses"), get("reviews")]);
+  const ids = new Set(analyses.map((a) => a.game_id));
+  return { games: games.filter((g) => ids.has(g.id)), analyses, reviews };
+}
+
+export async function importAll({ games, analyses, reviews }) {
+  const db = await open();
+  const tx = db.transaction(["games", "analyses", "reviews"], "readwrite");
+  for (const g of games) tx.objectStore("games").put(g);
+  for (const a of analyses) tx.objectStore("analyses").put(a);
+  for (const r of reviews) tx.objectStore("reviews").put(r);
+  await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+}
+
+/** Ask the browser not to evict saved games when disk space runs low (best effort). */
+export async function requestPersistence() {
+  try {
+    if (navigator.storage?.persist && !(await navigator.storage.persisted())) await navigator.storage.persist();
+  } catch { /* not supported */ }
+}

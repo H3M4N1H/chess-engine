@@ -45,6 +45,10 @@ Or from the terminal: `npx vercel` (preview) and `npx vercel --prod`.
 - **Username archives** are fetched by the browser straight from the official chess.com
   [public API](https://www.chess.com/news/view/published-data-api), which allows cross-origin
   requests. Each user's requests come from their own IP.
+- **Saving**: every analysis is saved in the browser (IndexedDB) and listed on the **Saved** page.
+  There are no accounts, so to move analyses to another device use **Export backup** /
+  **Import backup** (a JSON file; imports are validated before anything is written). Review links
+  are shareable: opening one on a device that doesn't have the game fetches and analyses it there.
 - **Game links** go through `api/game.js`, the only server code. Browsers can't call chess.com's
   game endpoint directly, so the function relays it. The moves come back in chess.com's compact
   "TCN" encoding and are decoded in the browser.

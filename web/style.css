@@ -200,3 +200,25 @@ button:disabled { cursor: progress; }
 @media (prefers-reduced-motion: reduce) {
   .topbar::before, .progress.indeterminate > div, .skel, .spinner { animation-duration: 3s; }
 }
+
+/* ---- navigation + saved analyses ---- */
+.navlink { color: var(--text); font-weight: 600; padding: 7px 10px; border-radius: 6px; }
+.navlink:hover { background: var(--panel-2); text-decoration: none; }
+.crumbs { display: flex; align-items: center; gap: 12px; margin: -6px 0 14px; flex-wrap: wrap; }
+.back { padding: 6px 12px; }
+.saved-badge { margin-left: auto; color: var(--c-best); font-size: 12px; font-weight: 600; }
+label.button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--panel-2);
+  color: var(--text); border-radius: 6px; padding: 7px 12px; display: inline-block; }
+label.button:hover { border-color: #5a564d; }
+.small-note { margin-bottom: 14px; font-size: 13px; }
+.row-actions { white-space: nowrap; display: flex; gap: 12px; align-items: center; }
+button.link { background: none; border: none; padding: 0; color: var(--muted); }
+button.link:hover { text-decoration: underline; }
+button.danger:hover, button.danger.armed { color: var(--c-blunder); }
+button.danger.armed { font-weight: 700; }
+.home-saved { margin: 30px auto 0; max-width: 620px; text-align: left; background: var(--panel);
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+.home-saved-head { display: flex; justify-content: space-between; margin-bottom: 6px; }
+.saved-row { display: grid; grid-template-columns: 1fr 50px 1fr 100px; gap: 8px; padding: 7px 4px;
+  color: var(--text); border-top: 1px solid #2a2824; font-size: 13px; }
+.saved-row:hover { background: #1d1c19; text-decoration: none; }

@@ -91,6 +91,14 @@ $("#search").addEventListener("submit", (e) => {
 // ---------------------------------------------------------------- router
 
 let cleanup = null;
+let inAppNavigations = 0; // >0 means history.back() stays inside the app
+
+/** Back button: previous in-app page if there is one, otherwise a sensible parent. */
+function goBack(fallback) {
+  if (inAppNavigations > 0) history.back();
+  else location.hash = fallback || (store.me ? `#/player/${store.me}` : "#/");
+}
+
 async function route() {
   if (cleanup) { cleanup(); cleanup = null; }
   const [path, query] = location.hash.slice(1).split("?");
@@ -99,9 +107,10 @@ async function route() {
   window.scrollTo(0, 0);
   if (parts[0] === "game" && parts[1]) return gameView(decodeURIComponent(parts[1]), params);
   if (parts[0] === "player" && parts[1]) return playerView(decodeURIComponent(parts[1]));
+  if (parts[0] === "saved") return savedView(params);
   homeView();
 }
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { inAppNavigations++; route(); });
 
 api("/api/status").then((s) => { $("#engine").textContent = `${s.engine} · ${s.engines} engines`; }).catch(() => {});
 
@@ -118,6 +127,7 @@ function homeView() {
         <button class="primary">Analyse</button>
       </form>
       ${recent.length ? `<div class="recent">Recent: ${recent.map((u) => `<a href="#/player/${esc(u)}">${esc(u)}</a>`).join("")}</div>` : ""}
+      <div id="homeSaved"></div>
       <ul>
         <li>Accuracy, best moves, inaccuracies, mistakes and blunders on every move</li>
         <li>Eval graph and engine lines, with arrows showing the better move</li>
@@ -126,6 +136,121 @@ function homeView() {
       </ul>
     </div>`;
   $("#homeForm").addEventListener("submit", (e) => { e.preventDefault(); handleQuery($("#hq").value); });
+  api("/api/saved?limit=5").then((r) => {
+    if (!r.total || !$("#homeSaved")) return;
+    $("#homeSaved").innerHTML = `
+      <div class="home-saved">
+        <div class="home-saved-head"><b>Your analysed games</b><a href="#/saved">See all ${r.total} →</a></div>
+        ${r.games.map((g) => `
+          <a class="saved-row" href="#/game/${esc(g.id)}">
+            <span><span class="dot white"></span>${esc(g.white)} <span class="muted">${esc(g.white_acc?.toFixed(1) ?? "–")}</span></span>
+            <span class="muted">${esc(g.result || "")}</span>
+            <span><span class="dot black"></span>${esc(g.black)} <span class="muted">${esc(g.black_acc?.toFixed(1) ?? "–")}</span></span>
+            <span class="muted">${fmtDate(g.end_time)}</span>
+          </a>`).join("")}
+      </div>`;
+  }).catch(() => {});
+}
+
+// ---------------------------------------------------------------- saved analyses
+
+function savedView(params) {
+  const st = { page: 0, per: 50 };
+  view.innerHTML = `
+    <div class="player-head">
+      <button id="back" class="back">← Back</button>
+      <h1>Saved analyses</h1>
+      <span class="muted" id="savedCount"></span>
+      <div class="actions">
+        <button id="export">⇩ Export backup</button>
+        <label class="button" for="importFile">⇧ Import backup</label>
+        <input type="file" id="importFile" accept=".json,application/json" hidden>
+      </div>
+    </div>
+    <div class="card muted small-note">Analyses are saved in this browser only. Use <b>Export backup</b> to keep a copy or move them to another device, and <b>Import backup</b> there.</div>
+    <div class="card" id="savedList"><div class="progress indeterminate"><div></div></div></div>`;
+  $("#back").onclick = () => goBack("#/");
+
+  async function load() {
+    const r = await api(`/api/saved?limit=${st.per}&offset=${st.page * st.per}`);
+    $("#savedCount").textContent = `(${r.total})`;
+    if (!r.total) {
+      $("#savedList").innerHTML = `<div class="muted">Nothing saved yet. Paste a game link to analyse your first game.</div>`;
+      return;
+    }
+    const pages = Math.ceil(r.total / st.per);
+    $("#savedList").innerHTML = `
+      <table class="list"><thead><tr><th>White</th><th>Black</th><th>Result</th><th>Accuracy</th><th title="brilliant / great / blunders (both players)">!! / ! / ??</th><th>Type</th><th>Played</th><th>Analysed</th><th></th></tr></thead>
+      <tbody>${r.games.map((g) => {
+        const c = g.counts || {};
+        const both = (k) => (c[k] ? c[k].white + c[k].black : 0);
+        return `<tr>
+          <td>${esc(g.white)} <span class="muted">(${esc(g.white_elo ?? "?")})</span></td>
+          <td>${esc(g.black)} <span class="muted">(${esc(g.black_elo ?? "?")})</span></td>
+          <td>${esc(g.result || "")}</td>
+          <td><b>${esc(g.white_acc?.toFixed(1) ?? "–")}</b> <span class="muted">/</span> <b>${esc(g.black_acc?.toFixed(1) ?? "–")}</b></td>
+          <td class="mini"><span class="t-brilliant">${both("brilliant")}</span><span class="t-great">${both("great")}</span><span class="t-blunder">${both("blunder")}</span></td>
+          <td><span class="pill">${esc(g.time_class || "")}</span></td>
+          <td class="muted">${fmtDate(g.end_time)}</td>
+          <td class="muted">${g.analysed_at ? fmtDate(g.analysed_at / 1000) : ""}</td>
+          <td class="row-actions"><a href="#/game/${esc(g.id)}">Open</a><button class="link danger" data-del="${esc(g.id)}">Delete</button></td>
+        </tr>`;
+      }).join("")}</tbody></table>
+      <div class="pager"><button id="pp" ${st.page === 0 ? "disabled" : ""}>‹ Prev</button><span class="muted">Page ${st.page + 1} / ${pages}</span><button id="np" ${st.page + 1 >= pages ? "disabled" : ""}>Next ›</button></div>`;
+    $("#pp").onclick = () => { st.page--; load(); };
+    $("#np").onclick = () => { st.page++; load(); };
+  }
+
+  // two-step delete: first click arms the button, second click (within 4s) deletes
+  $("#savedList").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-del]");
+    if (!b) return;
+    if (!b.classList.contains("armed")) {
+      b.classList.add("armed");
+      b.textContent = "Confirm delete";
+      setTimeout(() => { if (b.isConnected) { b.classList.remove("armed"); b.textContent = "Delete"; } }, 4000);
+      return;
+    }
+    await api(`/api/saved/${encodeURIComponent(b.dataset.del)}`, { method: "DELETE" });
+    toast("Deleted from this browser");
+    load();
+  });
+
+  $("#export").onclick = async () => {
+    $("#export").disabled = true;
+    try {
+      const data = await api("/api/export");
+      const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `chesslens-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      toast(`Exported ${data.analyses.length} analysed games`);
+    } catch (e) { toast(e.message); }
+    $("#export").disabled = false;
+  };
+
+  $("#importFile").onchange = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.size > 300 * 1024 * 1024) return toast("That file is too large to be a ChessLens backup");
+    loading.start();
+    try {
+      let data;
+      try { data = JSON.parse(await file.text()); } catch { throw new Error("That file isn't valid JSON"); }
+      const r = await api("/api/import-backup", { method: "POST", body: { data } });
+      toast(`Imported ${r.analyses} analysed games`);
+      st.page = 0;
+      await load();
+    } catch (err) { toast(err.message); }
+    finally { loading.stop(); }
+  };
+
+  load().catch((e) => toast(e.message));
 }
 
 // ---------------------------------------------------------------- shared helpers
@@ -241,9 +366,27 @@ async function gameView(id, params) {
     </div>`;
   loading.start();
   let data;
-  try { data = await api(`/api/games/${encodeURIComponent(id)}`); }
-  catch (e) { view.innerHTML = `<div class="card">Couldn't load game: ${esc(e.message)}</div>`; return; }
-  finally { loading.stop(); }
+  try {
+    data = await api(`/api/games/${encodeURIComponent(id)}`);
+  } catch (e) {
+    // A shared review link opened on another device: fetch the game from chess.com and analyse it here.
+    const m = /^(live|daily)-(\d{5,15})$/.exec(id);
+    if (e.status === 404 && m && !params.get("imported")) {
+      try {
+        await api("/api/import", { method: "POST", body: { url: `https://www.chess.com/game/${m[1]}/${m[2]}` } });
+        loading.stop();
+        params.set("auto", "1");
+        params.set("imported", "1");
+        history.replaceState(null, "", `#/game/${id}?${params}`);
+        return gameView(id, params);
+      } catch (err) { e = err; }
+    }
+    loading.stop();
+    view.innerHTML = `<div class="card"><button id="back" class="back">← Back</button> Couldn't load game: ${esc(e.message)}</div>`;
+    $("#back").onclick = () => goBack();
+    return;
+  }
+  loading.stop();
 
   const g = data.game;
   const h = g.headers;
@@ -257,6 +400,11 @@ async function gameView(id, params) {
   const n = g.moves.length;
 
   view.innerHTML = `
+    <div class="crumbs">
+      <button id="back" class="back" title="Back (Backspace)">← Back</button>
+      <span class="muted">${esc(h.White)} vs ${esc(h.Black)} · ${esc(h.Result || "")}${g.end_time ? " · " + fmtDate(g.end_time) : ""}</span>
+      <span class="saved-badge" id="savedBadge" title="Saved in this browser"></span>
+    </div>
     <div class="review">
       <div class="board-col">
         <div class="player-strip" id="pTop"></div>
@@ -283,6 +431,7 @@ async function gameView(id, params) {
     </div>`;
 
   const board = $("#board");
+  $("#back").onclick = () => goBack();
 
   function strip(color) {
     const name = color === "white" ? h.White : h.Black;
@@ -487,6 +636,7 @@ async function gameView(id, params) {
   }
 
   function renderAll() {
+    $("#savedBadge").textContent = st.analysis ? "✓ Saved" : "";
     renderSummary();
     renderPosition();
   }
@@ -528,6 +678,7 @@ async function gameView(id, params) {
     else if (e.key === "ArrowDown" || e.key === "End") { go(n); e.preventDefault(); }
     else if (e.key === "f") { st.flipped = !st.flipped; renderPosition(); }
     else if (e.key === "e") nextError();
+    else if (e.key === "Backspace") { e.preventDefault(); goBack(); }
   };
   const onResize = () => renderBoardState();
   window.addEventListener("keydown", onKey);
